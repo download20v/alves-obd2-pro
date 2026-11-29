@@ -248,7 +248,7 @@ class MainActivity : Activity() {
         log = text("Nenhuma leitura realizada. Conecte o ELM327 e toque em Ler códigos de falha.", 12f, white)
         c.addView(log)
         p.addView(c, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 12 })
-        p.addView(text("Por segurança, esta versão não apaga falhas. Registre os códigos antes de qualquer reparo.", 11f, muted).apply { setPadding(4, 12, 4, 0) })
+        p.addView(text("Apagar códigos não corrige a causa do defeito e pode zerar monitores de prontidão. Registre os códigos antes de confirmar.", 11f, muted).apply { setPadding(4, 12, 4, 0) })
     }
 
     private fun createReportPage() {
@@ -626,8 +626,10 @@ class MainActivity : Activity() {
         if (i < 0) return null
         val count = if (pid.endsWith("0C")) 2 else 1
         if (compact.length < i + marker.length + count * 2) return null
-        val a = compact.substring(i + marker.length, i + marker.length + 2).toIntOrNull(16) ?: return null
-        val b = if (count == 2) compact.substring(i + marker.length + 2, i + marker.length + 4).toIntOrNull(16) ?: return null else 0
+        val dataStart = i + marker.length + if (marker.startsWith("42")) 2 else 0
+        if (compact.length < dataStart + count * 2) return null
+        val a = compact.substring(dataStart, dataStart + 2).toIntOrNull(16) ?: return null
+        val b = if (count == 2) compact.substring(dataStart + 2, dataStart + 4).toIntOrNull(16) ?: return null else 0
         return when (pid.takeLast(2)) {
             "04" -> "%.1f".format(a * 100.0 / 255.0)
             "05", "0F" -> (a - 40).toString()
@@ -642,14 +644,15 @@ class MainActivity : Activity() {
         val compact = raw.uppercase().replace(Regex("[^0-9A-F]"), "")
         val i = compact.indexOf(marker)
         if (i < 0) return null
-        val count = if (pid.endsWith("0C") || pid.endsWith("10") || pid.endsWith("06") || pid.endsWith("07")) 2 else 1
+        val count = if (pid.endsWith("0C") || pid.endsWith("10")) 2 else 1
         if (compact.length < i + marker.length + count * 2) return null
         val a = compact.substring(i + marker.length, i + marker.length + 2).toIntOrNull(16) ?: return null
         val b = if (count == 2) compact.substring(i + marker.length + 2, i + marker.length + 4).toIntOrNull(16) ?: return null else 0
         return when (pid.takeLast(2)) {
             "04" -> "%.1f".format(a * 100.0 / 255.0)
             "05", "0F" -> (a - 40).toString()
-            "06", "07", "0E" -> "%.1f".format((a - 128) * 100.0 / 128.0)
+            "06", "07" -> "%.1f".format((a - 128) * 100.0 / 128.0)
+            "0E" -> "%.1f".format(a / 2.0 - 64.0)
             "0B", "0D", "11" -> a.toString()
             "0C" -> ((a * 256 + b) / 4).toString()
             "10" -> "%.2f".format((a * 256 + b) / 100.0)
