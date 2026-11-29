@@ -390,11 +390,27 @@ class MainActivity : Activity() {
         if (!connected.get()) { setStatus("Conecte primeiro ao OBDII."); return }
         Thread {
             try {
-                val raw = sendCommand("020200", 7000)
-                setOutput("Freeze frame", "Resposta da ECU ao quadro congelado (modo 02, PID 02):\n$raw\n\nSe aparecer NO DATA, a central pode não ter quadro congelado disponível.")
-                setStatus("Consulta de quadro congelado concluída.")
+                val requests = listOf(
+                    Triple("020104", "Carga calculada", "%"),
+                    Triple("020105", "Temperatura do líquido", "°C"),
+                    Triple("02010C", "Rotação do motor", "rpm"),
+                    Triple("02010D", "Velocidade", "km/h"),
+                    Triple("02010F", "Temperatura do ar", "°C")
+                )
+                val report = StringBuilder("QUADRO CONGELADO — MODO 02\n")
+                requests.forEach { (cmd, label, unit) ->
+                    val raw = sendCommand(cmd, 6500)
+                    val pid = "02" + cmd.substring(4)
+                    val marker = "42" + cmd.substring(2, 4)
+                    val value = decodePidWithMarker(pid, raw, marker)
+                    report.append("\n").append(label).append(": ")
+                        .append(value ?: "Sem dado / não suportado")
+                        .append(if (value != null) " $unit" else "")
+                }
+                setOutput("Freeze frame", report.toString())
+                setStatus("Consulta do quadro congelado concluída.")
             } catch (e: Exception) {
-                setOutput("Freeze frame", "Erro: ${e.message}")
+                setOutput("Freeze frame", "A ECU não forneceu o quadro congelado ou ocorreu falha.\n" + e.message)
                 setStatus("Falha ao ler quadro congelado.")
             }
         }.start()
@@ -405,10 +421,42 @@ class MainActivity : Activity() {
         Thread {
             try {
                 val raw = sendCommand("0101", 7000)
-                setOutput("Monitores", "STATUS DOS MONITORES OBD2\nResposta bruta: $raw\n\nA ECU informa MIL, quantidade de DTC e estado dos monitores neste retorno. A interpretação detalhada depende do protocolo e dos bytes efetivamente recebidos.")
-                setStatus("Monitores consultados.")
+                val bytes = responseBytes(raw, "4101", 4)
+                val report = if (bytes == null) {
+                    "A ECU não forneceu uma resposta válida ao PID 01.\nResposta: $raw"
+                } else {
+                    val a = bytes[0]
+                    val b = bytes[1]
+                    val cByte = bytes[2]
+                    val mil = (a and 0x80) != 0
+                    val dtcs = a and 0x7F
+                    val labels = listOf(
+                        "Falha de ignição", "Sistema de combustível", "Componentes abrangentes",
+                        "Catalisador", "Catalisador aquecido", "Sistema EVAP", "Ar secundário",
+                        "Refrigerante A/C", "Sensor de oxigênio", "Aquecedor do sensor de oxigênio", "EGR/VVT"
+                    )
+                    buildString {
+                        append("MONITORES DE PRONTIDÃO OBD2\n")
+                        append("Luz de avaria (MIL): ").append(if (mil) "ACESА" else "apagada").append("\n")
+                        append("DTC informados: ").append(dtcs).append("\n\n")
+                        labels.forEachIndexed { index, label ->
+                            val mask = when (index) {
+                                0 -> 0x01; 1 -> 0x02; 2 -> 0x04; 3 -> 0x08; 4 -> 0x10
+                                5 -> 0x20; 6 -> 0x40; 7 -> 0x80; 8 -> 0x01; 9 -> 0x02; else -> 0x04
+                            }
+                            val byte = if (index < 8) b else cByte
+                            append(label).append(": ")
+                                .append(if ((byte and mask) != 0) "suportado / verificar conclusão no scanner" else "não suportado ou não sinalizado")
+                                .append("\n")
+                        }
+                        append("\nBytes recebidos: ").append(bytes.joinToString(" ") { "%02X".format(it) })
+                        append("\nA prontidão deve ser interpretada conforme combustível e tipo de ECU.")
+                    }
+                }
+                setOutput("Monitores", report)
+                setStatus("Consulta de monitores concluída.")
             } catch (e: Exception) {
-                setOutput("Monitores", "Erro: ${e.message}")
+                setOutput("Monitores", "Erro ao consultar monitores: " + e.message)
                 setStatus("Falha ao consultar monitores.")
             }
         }.start()
@@ -556,6 +604,32 @@ class MainActivity : Activity() {
         val i = compact.indexOf(marker)
         if (i < 0 || compact.length < i + marker.length + 4) return null
         return try { compact.substring(i + marker.length, i + marker.length + 2).toInt(16) to compact.substring(i + marker.length + 2, i + marker.length + 4).toInt(16) } catch (_: Exception) { null }
+    }
+
+    private fun responseBytes(raw: String, marker: String, count: Int): List<Int>? {
+        val compact = raw.uppercase().replace(Regex("[^0-9A-F]"), "")
+        val i = compact.indexOf(marker)
+        if (i < 0 || compact.length < i + marker.length + count * 2) return null
+        return (0 until count).map { n ->
+            compact.substring(i + marker.length + n * 2, i + marker.length + n * 2 + 2).toInt(16)
+        }
+    }
+
+    private fun decodePidWithMarker(pid: String, raw: String, marker: String): String? {
+        val compact = raw.uppercase().replace(Regex("[^0-9A-F]"), "")
+        val i = compact.indexOf(marker)
+        if (i < 0) return null
+        val count = if (pid.endsWith("0C")) 2 else 1
+        if (compact.length < i + marker.length + count * 2) return null
+        val a = compact.substring(i + marker.length, i + marker.length + 2).toIntOrNull(16) ?: return null
+        val b = if (count == 2) compact.substring(i + marker.length + 2, i + marker.length + 4).toIntOrNull(16) ?: return null else 0
+        return when (pid.takeLast(2)) {
+            "04" -> "%.1f".format(a * 100.0 / 255.0)
+            "05", "0F" -> (a - 40).toString()
+            "0C" -> ((a * 256 + b) / 4).toString()
+            "0D" -> a.toString()
+            else -> null
+        }
     }
 
     private fun decodePid(pid: String, raw: String): String? {
