@@ -32,6 +32,18 @@ class MainActivity : Activity() {
     private var output: OutputStream? = null
     private val connected = AtomicBoolean(false)
     private val connecting = AtomicBoolean(false)
+    private val ecuOnline = AtomicBoolean(false)
+    @Volatile private var manualDisconnect = false
+    private lateinit var liveBadge: TextView
+    private val reconnectTask = object : Runnable {
+        override fun run() {
+            if (!manualDisconnect && !isFinishing && !connected.get() && !connecting.get() && hasPermission() && adapter.isEnabled) {
+                appendLog("Tentando reconectar ao ELM327 pareado...")
+                connectToObd()
+            }
+            if (!manualDisconnect && !isFinishing) handler.postDelayed(this, 8000)
+        }
+    }
     private val polling = AtomicBoolean(false)
     private val recording = AtomicBoolean(false)
     private val recordedLines = java.util.Collections.synchronizedList(mutableListOf<String>())
@@ -120,9 +132,9 @@ class MainActivity : Activity() {
         brandCol.addView(text("ALVES OBD2", 23f, white, true))
         brandCol.addView(text("PRO  •  DIAGNÓSTICO AUTOMOTIVO", 10f, accent, true))
         header.addView(brandCol, LinearLayout.LayoutParams(0, -2, 1f))
-        val live = text("● OFFLINE", 11f, Color.rgb(255, 190, 82), true)
-        live.setPadding(12, 8, 12, 8); live.background = shape(Color.rgb(52, 43, 27), 30f)
-        header.addView(live)
+        liveBadge = text("● OFFLINE", 11f, Color.rgb(255, 190, 82), true)
+        liveBadge.setPadding(12, 8, 12, 8); liveBadge.background = shape(Color.rgb(52, 43, 27), 30f)
+        header.addView(liveBadge)
         root.addView(header)
         root.addView(text("Volkswagen Polo 2018  |  1.6 MSI", 13f, muted).apply { setPadding(0, 8, 0, 16) })
 
@@ -536,14 +548,22 @@ class MainActivity : Activity() {
             val needed = arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN)
                 .filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
             if (needed.isNotEmpty()) requestPermissions(needed.toTypedArray(), 100)
-            else setStatus("Bluetooth autorizado. Pronto para conectar.")
-        } else setStatus("Bluetooth pronto. Abra Scanner para conectar.")
+            else {
+                setStatus("Bluetooth autorizado. Procurando ELM327 pareado...")
+                handler.postDelayed({ connectToObd() }, 500)
+            }
+        } else {
+            setStatus("Bluetooth pronto. Procurando ELM327 pareado...")
+            handler.postDelayed({ connectToObd() }, 500)
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 100 && grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED })
-            setStatus("Permissões concedidas. Pronto para conectar.")
+        if (requestCode == 100 && grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
+            setStatus("Permissões concedidas. Procurando ELM327 pareado...")
+            handler.postDelayed({ connectToObd() }, 500)
+        }
         else setStatus("Permissão Bluetooth negada. Autorize nas configurações do Android.")
     }
 
@@ -551,7 +571,8 @@ class MainActivity : Activity() {
         checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
 
     private fun connectToObd() {
-        if (connected.get()) { setStatus("ELM327 já está conectado."); return }
+        if (connected.get()) { setStatus(if (ecuOnline.get()) "Scanner conectado • ECU respondendo." else "Adaptador conectado • ECU ainda sem confirmação."); return }
+        manualDisconnect = false
         if (!hasPermission()) { requestBtPermissions(); return }
         if (!adapter.isEnabled) { setStatus("Ative o Bluetooth do celular."); return }
         if (!connecting.compareAndSet(false, true)) return
@@ -595,12 +616,23 @@ class MainActivity : Activity() {
                 listOf("ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATSP0").forEach {
                     appendLog("$it → ${sendCommand(it)}")
                 }
-                val supported = sendCommand("0100")
-                appendLog("Teste de comunicação 0100 → $supported")
-                setStatus("Conectado ao ${device.name ?: "ELM327"} • aguardando leituras")
-                handler.post { deviceInfo.text = "ELM327 conectado: ${device.name ?: "OBDII"} • comunicação serial ativa" }
+                val supported = sendCommand("0100", 7000)
+                val ecuResponded = supported.uppercase().replace(Regex("[^0-9A-F]"), "").contains("4100")
+                ecuOnline.set(ecuResponded)
+                appendLog("Teste de comunicação ECU 0100 → $supported")
+                if (ecuResponded) {
+                    setConnectionBadge("● ECU ONLINE", true)
+                    setStatus("ELM327 conectado e central ECU respondendo.")
+                    handler.post { deviceInfo.text = "ELM327 conectado: ${device.name ?: "OBDII"} • ECU respondeu ao teste OBD2" }
+                } else {
+                    setConnectionBadge("● SEM RESPOSTA ECU", false)
+                    setStatus("Bluetooth conectado, mas a ECU não confirmou comunicação. Ligue a ignição e tente ler novamente.")
+                    handler.post { deviceInfo.text = "ELM327 conectado: ${device.name ?: "OBDII"} • aguardando resposta da ECU" }
+                }
             } catch (e: Exception) {
                 connected.set(false)
+                ecuOnline.set(false)
+                setConnectionBadge("● OFFLINE", false)
                 closeSocket()
                 setStatus("Falha na conexão: ${e.message ?: e.javaClass.simpleName}")
                 appendLog("Verifique ignição ligada, adaptador alimentado, pareamento e Bluetooth clássico SPP.")
@@ -778,7 +810,10 @@ class MainActivity : Activity() {
                 } catch (e: Exception) {
                     polling.set(false)
                     connected.set(false)
-                    setStatus("Falha na leitura: ${e.message ?: e.javaClass.simpleName}")
+                    ecuOnline.set(false)
+                    setConnectionBadge("● OFFLINE", false)
+                    setStatus("Conexão perdida: ${e.message ?: e.javaClass.simpleName}. Tentando reconectar...")
+                    if (!manualDisconnect) handler.postDelayed(reconnectTask, 5000)
                     appendLog("Leitura interrompida. Desconecte e conecte novamente.")
                     closeSocket()
                     break
@@ -942,8 +977,11 @@ class MainActivity : Activity() {
     }
 
     private fun disconnect() {
-        polling.set(false); connected.set(false); closeSocket()
-        setStatus("Desconectado."); appendLog("Scanner desconectado.")
+        manualDisconnect = true
+        handler.removeCallbacks(reconnectTask)
+        polling.set(false); connected.set(false); ecuOnline.set(false); closeSocket()
+        setConnectionBadge("● OFFLINE", false)
+        setStatus("Desconectado pelo usuário."); appendLog("Scanner desconectado manualmente.")
     }
     private fun closeSocket() {
         try { input?.close() } catch (_: Exception) {}
@@ -952,6 +990,20 @@ class MainActivity : Activity() {
         input = null; output = null; socket = null
     }
     private fun setStatus(value: String) { handler.post { status.text = value } }
+    private fun setConnectionBadge(label: String, online: Boolean) {
+        handler.post {
+            liveBadge.text = label
+            liveBadge.setTextColor(if (online) Color.rgb(49, 220, 139) else Color.rgb(255, 190, 82))
+            liveBadge.background = shape(if (online) Color.rgb(22, 54, 43) else Color.rgb(52, 43, 27), 30f)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::adapter.isInitialized && hasPermission() && adapter.isEnabled && !connected.get() && !manualDisconnect) {
+            handler.postDelayed({ connectToObd() }, 700)
+        }
+    }
     private fun appendLog(value: String) { handler.post { log.append("\n$value") } }
-    override fun onDestroy() { polling.set(false); connected.set(false); closeSocket(); super.onDestroy() }
+    override fun onDestroy() { manualDisconnect = true; handler.removeCallbacks(reconnectTask); polling.set(false); connected.set(false); ecuOnline.set(false); closeSocket(); super.onDestroy() }
 }
