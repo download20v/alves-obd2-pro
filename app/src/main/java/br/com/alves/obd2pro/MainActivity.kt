@@ -5,6 +5,7 @@ import android.app.Activity
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothSocket
 import android.content.pm.PackageManager
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -253,16 +254,20 @@ class MainActivity : Activity() {
     private fun createReportPage() {
         val p = page("Relatório")
         p.addView(text("Relatório do veículo", 21f, white, true))
-        p.addView(text("Resumo das informações desta sessão de diagnóstico.", 12f, muted).apply { setPadding(0, 5, 0, 14) })
+        p.addView(text("Resumo das informações registradas nesta sessão.", 12f, muted).apply { setPadding(0, 5, 0, 14) })
         val c = vertical()
         c.addView(text("VEÍCULO", 10f, accent, true))
         c.addView(text("Volkswagen Polo 2018 1.6 MSI", 14f, white, true))
         c.addView(text("ADAPTADOR", 10f, accent, true).apply { setPadding(0, 12, 0, 0) })
         c.addView(text("Mini ELM327 Bluetooth • OBDII", 13f, white))
-        c.addView(text("STATUS", 10f, accent, true).apply { setPadding(0, 12, 0, 0) })
-        c.addView(text("Os dados serão registrados após a conexão e leitura real.", 12f, muted))
+        c.addView(text("SESSÃO", 10f, accent, true).apply { setPadding(0, 12, 0, 0) })
+        c.addView(text("Amostras válidas: os dados reais recebidos ficam disponíveis em Estatísticas e Gravação.", 12f, muted))
         p.addView(c)
-        p.addView(actionButton("ATUALIZAR DIAGNÓSTICO", true) { if (connected.get()) readCodes() else setStatus("Conecte ao OBDII para gerar o relatório.") }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 12 })
+        p.addView(actionButton("ATUALIZAR CÓDIGOS DE FALHA", true) {
+            if (connected.get()) readAllCodes() else setStatus("Conecte ao OBDII para consultar falhas.")
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 10 })
+        p.addView(actionButton("COMPARTILHAR RELATÓRIO") { shareReport() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 8 })
+        p.addView(actionButton("EXPORTAR REGISTRO DE DADOS") { shareRecording() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 8 })
     }
 
     private fun createProfessionalPages() {
@@ -650,6 +655,30 @@ class MainActivity : Activity() {
             "10" -> "%.2f".format((a * 256 + b) / 100.0)
             else -> null
         }
+    }
+
+    private fun shareReport() {
+        val body = "ALVES OBD2 PRO\nVeículo: Volkswagen Polo 2018 1.6 MSI\nAdaptador: Mini ELM327 Bluetooth\nAmostras válidas nesta sessão: $samplesRead\nBluetooth conectado: \${connected.get()}\nLeitura ao vivo: \${polling.get()}\n\nEste relatório contém somente informações observadas nesta sessão. Não substitui diagnóstico profissional."
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Relatório ALVES OBD2 PRO")
+            putExtra(Intent.EXTRA_TEXT, body)
+        }
+        startActivity(Intent.createChooser(intent, "Compartilhar relatório"))
+    }
+
+    private fun shareRecording() {
+        val data = synchronized(recordedLines) { recordedLines.joinToString("\n") }
+        if (data.isBlank()) {
+            setStatus("Nenhuma amostra gravada. Inicie a gravação e os dados ao vivo.")
+            return
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/csv"
+            putExtra(Intent.EXTRA_SUBJECT, "Registro ALVES OBD2 PRO")
+            putExtra(Intent.EXTRA_TEXT, "Data/hora;leituras\n$data")
+        }
+        startActivity(Intent.createChooser(intent, "Exportar registro"))
     }
 
     private fun startPolling() {
