@@ -354,24 +354,34 @@ class MainActivity : Activity() {
     private fun readAllSensors() {
         if (!connected.get()) { setStatus("Conecte primeiro ao OBDII."); return }
         Thread {
-            val requests = listOf(
-                "0104" to "Carga calculada", "0105" to "Temperatura do líquido",
-                "0106" to "Correção combustível curta B1", "0107" to "Correção combustível longa B1",
-                "010B" to "Pressão absoluta do coletor", "010C" to "Rotação do motor",
-                "010D" to "Velocidade", "010E" to "Avanço de ignição",
-                "010F" to "Temperatura do ar de admissão", "0111" to "Posição da borboleta"
+            val pids = listOf(
+                Triple("0104", "Carga calculada", "%"),
+                Triple("0105", "Temperatura do líquido de arrefecimento", "°C"),
+                Triple("0106", "Correção curta de combustível B1", "%"),
+                Triple("0107", "Correção longa de combustível B1", "%"),
+                Triple("010B", "Pressão absoluta do coletor", "kPa"),
+                Triple("010C", "Rotação do motor", "rpm"),
+                Triple("010D", "Velocidade do veículo", "km/h"),
+                Triple("010E", "Avanço de ignição", "°"),
+                Triple("010F", "Temperatura do ar de admissão", "°C"),
+                Triple("0110", "Fluxo de ar (MAF)", "g/s"),
+                Triple("0111", "Posição da borboleta", "%")
             )
-            val report = StringBuilder("LEITURA DE SENSORES\n")
+            val report = StringBuilder("SENSORES OBD2 — VALORES INTERPRETADOS\n")
             try {
-                requests.forEach { (pid, label) ->
-                    val raw = sendCommand(pid, 4000)
-                    report.append("\n$label ($pid)\n$raw")
+                pids.forEach { (pid, label, unit) ->
+                    val raw = sendCommand(pid, 4500)
+                    val value = decodePid(pid, raw)
+                    report.append("\n").append(label).append(": ")
+                        .append(value ?: "Sem dado / não suportado")
+                        .append(if (value != null) " $unit" else "")
                 }
                 setOutput("Todos sensores", report.toString())
-                setStatus("Consulta ampliada de sensores concluída.")
+                setStatus("Consulta de sensores concluída.")
             } catch (e: Exception) {
-                setOutput("Todos sensores", report.append("\nErro: ${e.message}").toString())
-                setStatus("Falha ao consultar sensores: ${e.message}")
+                report.append("\nFalha de comunicação: ").append(e.message)
+                setOutput("Todos sensores", report.toString())
+                setStatus("Falha ao consultar sensores: " + e.message)
             }
         }.start()
     }
@@ -546,6 +556,26 @@ class MainActivity : Activity() {
         val i = compact.indexOf(marker)
         if (i < 0 || compact.length < i + marker.length + 4) return null
         return try { compact.substring(i + marker.length, i + marker.length + 2).toInt(16) to compact.substring(i + marker.length + 2, i + marker.length + 4).toInt(16) } catch (_: Exception) { null }
+    }
+
+    private fun decodePid(pid: String, raw: String): String? {
+        val marker = "41" + pid.takeLast(2)
+        val compact = raw.uppercase().replace(Regex("[^0-9A-F]"), "")
+        val i = compact.indexOf(marker)
+        if (i < 0) return null
+        val count = if (pid.endsWith("0C") || pid.endsWith("10") || pid.endsWith("06") || pid.endsWith("07")) 2 else 1
+        if (compact.length < i + marker.length + count * 2) return null
+        val a = compact.substring(i + marker.length, i + marker.length + 2).toIntOrNull(16) ?: return null
+        val b = if (count == 2) compact.substring(i + marker.length + 2, i + marker.length + 4).toIntOrNull(16) ?: return null else 0
+        return when (pid.takeLast(2)) {
+            "04" -> "%.1f".format(a * 100.0 / 255.0)
+            "05", "0F" -> (a - 40).toString()
+            "06", "07", "0E" -> "%.1f".format((a - 128) * 100.0 / 128.0)
+            "0B", "0D", "11" -> a.toString()
+            "0C" -> ((a * 256 + b) / 4).toString()
+            "10" -> "%.2f".format((a * 256 + b) / 100.0)
+            else -> null
+        }
     }
 
     private fun startPolling() {
