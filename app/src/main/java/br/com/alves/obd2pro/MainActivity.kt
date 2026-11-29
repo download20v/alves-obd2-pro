@@ -32,6 +32,10 @@ class MainActivity : Activity() {
     private val connected = AtomicBoolean(false)
     private val connecting = AtomicBoolean(false)
     private val polling = AtomicBoolean(false)
+    private val recording = AtomicBoolean(false)
+    private val recordedLines = java.util.Collections.synchronizedList(mutableListOf<String>())
+    private val toolOutputs = mutableMapOf<String, TextView>()
+    @Volatile private var samplesRead = 0
     private lateinit var status: TextView
     private lateinit var readings: TextView
     private lateinit var log: TextView
@@ -119,6 +123,7 @@ class MainActivity : Activity() {
         createScannerPage()
         createFaultPage()
         createReportPage()
+        createProfessionalPages()
         showPage("Painel")
 
         val nav = LinearLayout(this).apply {
@@ -155,34 +160,63 @@ class MainActivity : Activity() {
 
     private fun createDashboard() {
         val p = page("Painel")
-        val title = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(2, 4, 2, 12) }
-        title.addView(text("Painel do veículo", 21f, white, true))
-        title.addView(text("Dados em tempo real • módulo do motor", 12f, muted))
-        p.addView(title)
+        p.addView(text("ALVES OBD2 PRO", 22f, white, true))
+        p.addView(text("CENTRAL PROFISSIONAL DE DIAGNÓSTICO", 10f, accent, true).apply { setPadding(0, 2, 0, 12) })
 
-        val hero = vertical(12)
-        hero.addView(text("ROTAÇÃO DO MOTOR", 11f, muted, true))
-        readings = text("RPM\n--", 34f, accent, true)
-        hero.addView(readings)
-        hero.addView(text("Aguardando dados reais da central eletrônica", 11f, muted))
-        p.addView(hero)
+        val connection = vertical(7)
+        connection.addView(text("ESTADO DO SISTEMA", 11f, accent, true))
+        connection.addView(text("Bluetooth: adaptador ELM327 • SPP", 12f, white))
+        connection.addView(text("ECU: a confirmar durante a leitura", 12f, muted))
+        p.addView(connection)
 
-        val grid = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val left = vertical(8); val right = vertical(8)
-        left.addView(text("VELOCIDADE", 10f, muted, true)); speedValue = text("-- km/h", 22f, white, true); left.addView(speedValue)
-        left.addView(text("TEMPERATURA DO MOTOR", 10f, muted, true)); tempValue = text("-- °C", 22f, white, true); left.addView(tempValue)
-        right.addView(text("CARGA DO MOTOR", 10f, muted, true)); loadValue = text("-- %", 22f, white, true); right.addView(loadValue)
-        right.addView(text("AR DE ADMISSÃO", 10f, muted, true)); airValue = text("-- °C", 22f, white, true); right.addView(airValue)
-        grid.addView(left, LinearLayout.LayoutParams(0, -1, 1f).apply { marginEnd = 6 })
-        grid.addView(right, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = 6 })
-        p.addView(grid, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 10 })
+        p.addView(text("FERRAMENTAS DE DIAGNÓSTICO", 13f, white, true).apply { setPadding(2, 18, 2, 8) })
+        val tools = listOf(
+            "Painel\nDashboard" to "Painel",
+            "Dados\nao vivo" to "Live data",
+            "Todos os\nsensores" to "Todos sensores",
+            "Códigos de\nfalha (DTC)" to "Falhas",
+            "Quadro\ncongelado" to "Freeze frame",
+            "Monitores\nOBD2" to "Monitores",
+            "Meus\nveículos" to "Veículo",
+            "Configurações" to "Configurações",
+            "Identificação\nda ECU" to "ECU",
+            "Gravação\nde dados" to "Gravação",
+            "Teste de\naceleração" to "Aceleração",
+            "Testes de\nemissões" to "Emissões",
+            "Estatísticas" to "Estatísticas",
+            "Scanner\nBluetooth" to "Scanner",
+            "Relatório\ndo veículo" to "Relatório"
+        )
+        tools.chunked(3).forEach { rowItems ->
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            rowItems.forEach { (label, target) ->
+                val b = Button(this).apply {
+                    text = label
+                    isAllCaps = false
+                    textSize = 11f
+                    setTextColor(if (target == "Painel") accent else white)
+                    background = shape(Color.rgb(20, 31, 38), 14f, Color.rgb(37, 67, 78))
+                    setPadding(4, 10, 4, 10)
+                    minHeight = (76 * resources.displayMetrics.density).toInt()
+                    setOnClickListener { showPage(target) }
+                }
+                row.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                    if (rowItems.first() != (label to target)) marginStart = 4
+                    marginEnd = 4
+                    bottomMargin = 7
+                })
+            }
+            while (row.childCount < 3) row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+            p.addView(row)
+        }
 
-        val info = vertical(8)
-        info.addView(text("RESUMO DO DIAGNÓSTICO", 11f, accent, true))
-        info.addView(text("• Conexão: Bluetooth ELM327\n• Veículo: Polo 1.6 MSI\n• Protocolo: identificação automática\n• Leituras: dependem da resposta da ECU", 12f, white))
-        p.addView(info.apply { setPadding(18, 16, 18, 16) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 10 })
-        p.addView(actionButton("CONECTAR AO ELM327", true) { connectToObd() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 12 })
-        p.addView(actionButton("INICIAR LEITURAS") { startPolling() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 8 })
+        val summary = vertical(8)
+        summary.addView(text("RESUMO DA SESSÃO", 11f, accent, true))
+        summary.addView(text("Veículo: Volkswagen Polo 2018 1.6 MSI\nAdaptador: Mini ELM327 Bluetooth\nLeituras recebidas: acompanhe em Estatísticas\nProtocolo: identificação automática", 12f, white))
+        p.addView(summary, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 8 })
+        p.addView(actionButton("CONECTAR AO ELM327", true) { connectToObd() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 10 })
+        p.addView(actionButton("INICIAR DADOS EM TEMPO REAL") { startPolling() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 7 })
+        p.addView(actionButton("DESCONECTAR DO VEÍCULO") { disconnect() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 7 })
     }
 
     private fun createScannerPage() {
@@ -228,6 +262,171 @@ class MainActivity : Activity() {
         c.addView(text("Os dados serão registrados após a conexão e leitura real.", 12f, muted))
         p.addView(c)
         p.addView(actionButton("ATUALIZAR DIAGNÓSTICO", true) { if (connected.get()) readCodes() else setStatus("Conecte ao OBDII para gerar o relatório.") }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 12 })
+    }
+
+    private fun createProfessionalPages() {
+        createToolPage("Live data", "DADOS EM TEMPO REAL", "Parâmetros ao vivo recebidos diretamente da ECU.") {
+            addView(actionButton("INICIAR LEITURA AO VIVO", true) { startPolling() })
+            addView(actionButton("PAUSAR LEITURA") { polling.set(false); setStatus("Leitura ao vivo pausada.") })
+            addView(text("RPM, velocidade, temperatura do líquido, carga calculada e temperatura do ar de admissão são exibidos no Painel. Nem todos os veículos disponibilizam todos os parâmetros.", 12f, muted))
+        }
+        createToolPage("Todos sensores", "TODOS OS SENSORES", "Consulta ampliada dos PIDs OBD2 padronizados.") {
+            addView(actionButton("CONSULTAR SENSORES", true) { readAllSensors() })
+            output("Todos sensores", "Aguardando consulta.")
+        }
+        createToolPage("Freeze frame", "QUADRO CONGELADO", "Dados registrados pela ECU no momento em que uma falha foi detectada.") {
+            addView(actionButton("LER QUADRO CONGELADO", true) { readFreezeFrame() })
+            output("Freeze frame", "Aguardando leitura. Nem toda ECU fornece quadro congelado.")
+        }
+        createToolPage("Monitores", "MONITORES DE PRONTIDÃO OBD2", "Verifica quais autotestes de emissões foram concluídos pela ECU.") {
+            addView(actionButton("VERIFICAR MONITORES", true) { readMonitors() })
+            output("Monitores", "Aguardando consulta.")
+        }
+        createToolPage("Veículo", "MEUS VEÍCULOS", "Veículo configurado nesta instalação.") {
+            addView(text("Volkswagen Polo 2018\nMotor 1.6 MSI\nAdaptador: Mini ELM327 Bluetooth\nProtocolo: automático", 14f, white))
+            addView(text("A identificação do veículo exibida aqui é a configuração informada pelo usuário; o VIN real deve ser lido na ECU para confirmação.", 12f, muted))
+        }
+        createToolPage("Configurações", "CONFIGURAÇÕES DO SCANNER", "Ajustes de comunicação com o adaptador ELM327.") {
+            addView(actionButton("DETECTAR PROTOCOLO AUTOMATICAMENTE", true) { runElmCommand("ATSP0") })
+            addView(actionButton("REINICIAR ADAPTADOR ELM327") { runElmCommand("ATZ") })
+            addView(actionButton("IDENTIFICAR ADAPTADOR") { runElmCommand("ATI") })
+            addView(actionButton("AJUSTAR ADAPTAÇÃO AUTOMÁTICA") { runElmCommand("ATAT1") })
+            output("Configurações", "Conecte o adaptador para enviar comandos.")
+        }
+        createToolPage("ECU", "IDENTIFICAÇÃO DA CENTRAL", "Consulta identificadores padronizados disponibilizados pelo módulo do motor.") {
+            addView(actionButton("LER VIN DO VEÍCULO", true) { readEcuIdentifiers("0902", "VIN") })
+            addView(actionButton("LER IDENTIFICAÇÃO DE CALIBRAÇÃO") { readEcuIdentifiers("0904", "CALID") })
+            addView(actionButton("LER NÚMERO DE VERIFICAÇÃO") { readEcuIdentifiers("0906", "CVN") })
+            output("ECU", "Aguardando consulta à central.")
+        }
+        createToolPage("Gravação", "GRAVAÇÃO DE DADOS", "Registra amostras recebidas durante a sessão para análise posterior.") {
+            addView(actionButton("INICIAR GRAVAÇÃO", true) {
+                if (!connected.get()) setStatus("Conecte ao OBDII antes de gravar.")
+                else { recordedLines.clear(); recording.set(true); setStatus("Gravação de dados iniciada.") }
+            })
+            addView(actionButton("FINALIZAR GRAVAÇÃO") { recording.set(false); output("Gravação", recordedLines.joinToString("\n").ifBlank { "Nenhuma amostra registrada." }) })
+            addView(actionButton("VER REGISTRO") { output("Gravação", recordedLines.joinToString("\n").ifBlank { "Nenhuma amostra registrada." }) })
+            output("Gravação", "Nenhuma gravação nesta sessão.")
+        }
+        createToolPage("Aceleração", "TESTE DE ACELERAÇÃO", "Ferramenta de acompanhamento da velocidade informada pela ECU.") {
+            addView(text("Use somente em pista fechada e segura, com um passageiro operando o aplicativo. Nunca manuseie o celular enquanto dirige.", 12f, Color.rgb(255, 190, 82), true))
+            addView(actionButton("ACOMPANHAR VELOCIDADE", true) { startPolling(); setStatus("Acompanhamento de velocidade ativado. Consulte o Painel.") })
+            addView(text("O tempo de aceleração depende da leitura contínua e confiável do PID de velocidade. Esta versão não declara um resultado cronometrado sem amostras válidas.", 12f, muted))
+        }
+        createToolPage("Emissões", "TESTES DE EMISSÕES", "Consulta prontidão dos monitores e informações relacionadas ao controle de emissões.") {
+            addView(actionButton("EXECUTAR VERIFICAÇÃO OBD2", true) { readMonitors() })
+            output("Emissões", "Aguardando verificação.")
+            addView(text("A leitura OBD2 é informativa e não substitui inspeção veicular oficial nem medição de gases.", 12f, muted))
+        }
+        createToolPage("Estatísticas", "ESTATÍSTICAS DA SESSÃO", "Resumo das leituras e do estado da comunicação.") {
+            addView(actionButton("ATUALIZAR ESTATÍSTICAS", true) {
+                output("Estatísticas", "Amostras válidas recebidas: $samplesRead\nAmostras gravadas: ${recordedLines.size}\nGravação ativa: ${recording.get()}\nBluetooth conectado: ${connected.get()}\nLeitura ao vivo: ${polling.get()}")
+            })
+            output("Estatísticas", "Toque em atualizar para consultar a sessão.")
+        }
+    }
+
+    private fun createToolPage(name: String, heading: String, subtitle: String, content: LinearLayout.() -> Unit) {
+        val p = page(name)
+        p.addView(text(heading, 18f, white, true))
+        p.addView(text(subtitle, 12f, muted).apply { setPadding(0, 4, 0, 14) })
+        content(p)
+        p.addView(actionButton("VOLTAR AO MENU PRINCIPAL") { showPage("Painel") }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 14 })
+    }
+
+    private fun output(key: String, initial: String): TextView {
+        val box = vertical(8)
+        box.addView(text("RESULTADO", 11f, accent, true))
+        val value = text(initial, 12f, white)
+        box.addView(value)
+        toolOutputs[key] = value
+        addView(box, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 12 })
+        return value
+    }
+
+    private fun setOutput(key: String, value: String) {
+        handler.post { toolOutputs[key]?.text = value }
+    }
+
+    private fun readAllSensors() {
+        if (!connected.get()) { setStatus("Conecte primeiro ao OBDII."); return }
+        Thread {
+            val requests = listOf(
+                "0104" to "Carga calculada", "0105" to "Temperatura do líquido",
+                "0106" to "Correção combustível curta B1", "0107" to "Correção combustível longa B1",
+                "010B" to "Pressão absoluta do coletor", "010C" to "Rotação do motor",
+                "010D" to "Velocidade", "010E" to "Avanço de ignição",
+                "010F" to "Temperatura do ar de admissão", "0111" to "Posição da borboleta"
+            )
+            val report = StringBuilder("LEITURA DE SENSORES\n")
+            try {
+                requests.forEach { (pid, label) ->
+                    val raw = sendCommand(pid, 4000)
+                    report.append("\n$label ($pid)\n$raw")
+                }
+                setOutput("Todos sensores", report.toString())
+                setStatus("Consulta ampliada de sensores concluída.")
+            } catch (e: Exception) {
+                setOutput("Todos sensores", report.append("\nErro: ${e.message}").toString())
+                setStatus("Falha ao consultar sensores: ${e.message}")
+            }
+        }.start()
+    }
+
+    private fun readFreezeFrame() {
+        if (!connected.get()) { setStatus("Conecte primeiro ao OBDII."); return }
+        Thread {
+            try {
+                val raw = sendCommand("020200", 7000)
+                setOutput("Freeze frame", "Resposta da ECU ao quadro congelado (modo 02, PID 02):\n$raw\n\nSe aparecer NO DATA, a central pode não ter quadro congelado disponível.")
+                setStatus("Consulta de quadro congelado concluída.")
+            } catch (e: Exception) {
+                setOutput("Freeze frame", "Erro: ${e.message}")
+                setStatus("Falha ao ler quadro congelado.")
+            }
+        }.start()
+    }
+
+    private fun readMonitors() {
+        if (!connected.get()) { setStatus("Conecte primeiro ao OBDII."); return }
+        Thread {
+            try {
+                val raw = sendCommand("0101", 7000)
+                setOutput("Monitores", "STATUS DOS MONITORES OBD2\nResposta bruta: $raw\n\nA ECU informa MIL, quantidade de DTC e estado dos monitores neste retorno. A interpretação detalhada depende do protocolo e dos bytes efetivamente recebidos.")
+                setStatus("Monitores consultados.")
+            } catch (e: Exception) {
+                setOutput("Monitores", "Erro: ${e.message}")
+                setStatus("Falha ao consultar monitores.")
+            }
+        }.start()
+    }
+
+    private fun readEcuIdentifiers(command: String, label: String) {
+        if (!connected.get()) { setStatus("Conecte primeiro ao OBDII."); return }
+        Thread {
+            try {
+                val raw = sendCommand(command, 8000)
+                setOutput("ECU", "$label — resposta da central:\n$raw")
+                setStatus("Consulta $label concluída.")
+            } catch (e: Exception) {
+                setOutput("ECU", "Erro ao consultar $label: ${e.message}")
+                setStatus("Falha na identificação da ECU.")
+            }
+        }.start()
+    }
+
+    private fun runElmCommand(command: String) {
+        if (!connected.get()) { setStatus("Conecte primeiro ao OBDII."); return }
+        Thread {
+            try {
+                val raw = sendCommand(command, 6000)
+                setOutput("Configurações", "$command\nResposta: $raw")
+                setStatus("Comando enviado ao adaptador.")
+            } catch (e: Exception) {
+                setOutput("Configurações", "Erro: ${e.message}")
+                setStatus("Falha ao configurar ELM327.")
+            }
+        }.start()
     }
 
     private fun requestBtPermissions() {
@@ -366,6 +565,10 @@ class MainActivity : Activity() {
                     val load = hexResponse(loadRaw, "4104")?.toIntOrNull(16)?.let { (it * 100) / 255 }
                     val air = hexResponse(airRaw, "410F")?.toIntOrNull(16)?.minus(40)
                     val anyValue = listOf(rpm, speed, temp, load, air).any { it != null }
+                    if (listOf(rpm, speed, temp, load, air).any { it != null }) {
+                        samplesRead++
+                        if (recording.get()) recordedLines.add("RPM=$rpm; velocidade=$speed km/h; temp=$temp C; carga=$load%; admissão=$air C")
+                    }
 
                     handler.post {
                         readings.text = "RPM\n${rpm?.toString() ?: "--"}"
