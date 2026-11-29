@@ -37,7 +37,16 @@ class MainActivity : Activity() {
     private lateinit var liveBadge: TextView
     private val reconnectTask = object : Runnable {
         override fun run() {
-            if (!manualDisconnect && !isFinishing && !connected.get() && !connecting.get() && hasPermission() && adapter.isEnabled) {
+            if (manualDisconnect || isFinishing) return
+            val socketAlive = try { socket?.isConnected == true } catch (_: Exception) { false }
+            if (connected.get() && !socketAlive) {
+                connected.set(false)
+                ecuOnline.set(false)
+                closeSocket()
+                setConnectionBadge("● OFFLINE", false)
+                setStatus("Conexão Bluetooth perdida. Tentando reconectar...")
+            }
+            if (!connected.get() && !connecting.get() && hasPermission() && adapter.isEnabled) {
                 appendLog("Tentando reconectar ao ELM327 pareado...")
                 connectToObd()
             }
@@ -616,6 +625,8 @@ class MainActivity : Activity() {
                 listOf("ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATSP0").forEach {
                     appendLog("$it → ${sendCommand(it)}")
                 }
+                handler.removeCallbacks(reconnectTask)
+                handler.postDelayed(reconnectTask, 8000)
                 val supported = sendCommand("0100", 7000)
                 val ecuResponded = supported.uppercase().replace(Regex("[^0-9A-F]"), "").contains("4100")
                 ecuOnline.set(ecuResponded)
