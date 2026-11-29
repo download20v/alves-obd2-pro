@@ -35,6 +35,10 @@ class MainActivity : Activity() {
     private lateinit var readings: TextView
     private lateinit var log: TextView
     private lateinit var deviceInfo: TextView
+    private lateinit var speedValue: TextView
+    private lateinit var tempValue: TextView
+    private lateinit var loadValue: TextView
+    private lateinit var airValue: TextView
     private lateinit var adapter: BluetoothAdapter
     private lateinit var pageContainer: LinearLayout
     private val pages = mutableMapOf<String, LinearLayout>()
@@ -164,10 +168,10 @@ class MainActivity : Activity() {
 
         val grid = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val left = vertical(8); val right = vertical(8)
-        left.addView(text("VELOCIDADE", 10f, muted, true)); left.addView(text("-- km/h", 22f, white, true))
-        left.addView(text("TEMPERATURA DO MOTOR", 10f, muted, true)); left.addView(text("-- °C", 22f, white, true))
-        right.addView(text("CARGA DO MOTOR", 10f, muted, true)); right.addView(text("-- %", 22f, white, true))
-        right.addView(text("AR DE ADMISSÃO", 10f, muted, true)); right.addView(text("-- °C", 22f, white, true))
+        left.addView(text("VELOCIDADE", 10f, muted, true)); speedValue = text("-- km/h", 22f, white, true); left.addView(speedValue)
+        left.addView(text("TEMPERATURA DO MOTOR", 10f, muted, true)); tempValue = text("-- °C", 22f, white, true); left.addView(tempValue)
+        right.addView(text("CARGA DO MOTOR", 10f, muted, true)); loadValue = text("-- %", 22f, white, true); right.addView(loadValue)
+        right.addView(text("AR DE ADMISSÃO", 10f, muted, true)); airValue = text("-- °C", 22f, white, true); right.addView(airValue)
         grid.addView(left, LinearLayout.LayoutParams(0, -1, 1f).apply { marginEnd = 6 })
         grid.addView(right, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = 6 })
         p.addView(grid, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 10 })
@@ -307,13 +311,10 @@ class MainActivity : Activity() {
                     val air = hexResponse(sendCommand("010F"), "410F")?.toInt(16)?.minus(40)
                     handler.post {
                         readings.text = "RPM\n${rpm?.toString() ?: "--"}"
-                        val page = pages["Painel"]
-                        page?.let {
-                            val all = it.findViewsWithText(mutableListOf<View>(), "-- km/h", View.FIND_VIEWS_WITH_TEXT)
-                            if (all.isNotEmpty() && all[0] is TextView) (all[0] as TextView).text = "${speed?.toString() ?: "--"} km/h"
-                            val temps = it.findViewsWithText(mutableListOf<View>(), "-- °C", View.FIND_VIEWS_WITH_TEXT)
-                            if (temps.isNotEmpty() && temps[0] is TextView) (temps[0] as TextView).text = "${temp?.toString() ?: "--"} °C"
-                        }
+                        speedValue.text = "${speed?.toString() ?: "--"} km/h"
+                        tempValue.text = "${temp?.toString() ?: "--"} °C"
+                        loadValue.text = "${load?.toString() ?: "--"} %"
+                        airValue.text = "${air?.toString() ?: "--"} °C"
                     }
                     Thread.sleep(900)
                 } catch (e: Exception) {
