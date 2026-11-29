@@ -35,6 +35,7 @@ class MainActivity : Activity() {
     private val recording = AtomicBoolean(false)
     private val recordedLines = java.util.Collections.synchronizedList(mutableListOf<String>())
     private val toolOutputs = mutableMapOf<String, TextView>()
+    private var currentToolPage: LinearLayout? = null
     @Volatile private var samplesRead = 0
     private lateinit var status: TextView
     private lateinit var readings: TextView
@@ -328,6 +329,7 @@ class MainActivity : Activity() {
 
     private fun createToolPage(name: String, heading: String, subtitle: String, content: LinearLayout.() -> Unit) {
         val p = page(name)
+        currentToolPage = p
         p.addView(text(heading, 18f, white, true))
         p.addView(text(subtitle, 12f, muted).apply { setPadding(0, 4, 0, 14) })
         content(p)
@@ -340,7 +342,8 @@ class MainActivity : Activity() {
         val value = text(initial, 12f, white)
         box.addView(value)
         toolOutputs[key] = value
-        addView(box, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 12 })
+        currentToolPage?.addView(box, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 12 })
+            ?: throw IllegalStateException("Página da ferramenta não inicializada: $key")
         return value
     }
 
