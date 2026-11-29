@@ -799,24 +799,24 @@ class MainActivity : Activity() {
                 val permanent = decodeDtcResponse(sendCommand("0A", 7000), "4A")
                 val all = (confirmed + pending + permanent).distinct()
                 val report = buildString {
-                    append("ANÁLISE GUIADA DE FALHAS — ALVES OBD2 PRO\\n")
-                    append("Volkswagen Polo 2018 • 1.6 MSI\\n")
-                    append("Códigos confirmados: ${confirmed.size} | Pendentes: ${pending.size} | Permanentes: ${permanent.size}\\n\\n")
+                    append("ANÁLISE GUIADA DE FALHAS — ALVES OBD2 PRO\n")
+                    append("Volkswagen Polo 2018 • 1.6 MSI\n")
+                    append("Códigos confirmados: ${confirmed.size} | Pendentes: ${pending.size} | Permanentes: ${permanent.size}\n\n")
                     if (all.isEmpty()) {
-                        append("A ECU não informou códigos nos serviços consultados. Isso não garante ausência de defeitos.\\n")
+                        append("A ECU não informou códigos nos serviços consultados. Isso não garante ausência de defeitos.\n")
                         append("Próximo passo: confira se a luz de injeção está acesa, faça leitura de dados ao vivo e verifique se o módulo suporta os serviços OBD2.")
                     } else {
                         all.forEach { code ->
-                            append("$code — ${describeDtc(code)}\\n")
-                            append("${repairGuidance(code)}\\n\\n")
+                            append("$code — ${describeDtc(code)}\n")
+                            append("${repairGuidance(code)}\n\n")
                         }
-                        append("APÓS O REPARO\\n")
-                        append("1. Corrija a causa encontrada, não apenas o código.\\n")
-                        append("2. Faça nova leitura dos códigos e dos dados ao vivo.\\n")
-                        append("3. Apague os códigos somente depois do reparo e com o veículo parado.\\n")
+                        append("APÓS O REPARO\n")
+                        append("1. Corrija a causa encontrada, não apenas o código.\n")
+                        append("2. Faça nova leitura dos códigos e dos dados ao vivo.\n")
+                        append("3. Apague os códigos somente depois do reparo e com o veículo parado.\n")
                         append("4. Rode um ciclo de condução seguro e confira se a falha retorna.")
                     }
-                    append("\\n\\nIMPORTANTE: orientação inicial baseada em DTC genérico. Confirme com testes elétricos/mecânicos e documentação VW antes de trocar peças.")
+                    append("\n\nIMPORTANTE: orientação inicial baseada em DTC genérico. Confirme com testes elétricos/mecânicos e documentação VW antes de trocar peças.")
                 }
                 handler.post { log.text = report }
                 setStatus(if (all.isEmpty()) "Análise concluída: nenhum DTC retornado." else "Análise concluída: ${all.size} código(s) para verificar.")
