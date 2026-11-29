@@ -205,6 +205,8 @@ class MainActivity : Activity() {
         p.addView(text("Falhas e códigos DTC", 21f, white, true))
         p.addView(text("Leia os códigos armazenados na central do motor.", 12f, muted).apply { setPadding(0, 5, 0, 14) })
         p.addView(actionButton("LER CÓDIGOS DE FALHA", true) { readCodes() })
+        p.addView(actionButton("LER FALHAS PENDENTES E PERMANENTES") { readAllCodes() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 8 })
+        p.addView(actionButton("APAGAR CÓDIGOS DA ECU") { confirmClearCodes() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 8 })
         val c = vertical()
         c.addView(text("RESULTADO DA LEITURA", 11f, accent, true))
         log = text("Nenhuma leitura realizada. Conecte o ELM327 e toque em Ler códigos de falha.", 12f, white)
@@ -308,19 +310,28 @@ class MainActivity : Activity() {
     }
 
     @Synchronized
-    private fun sendCommand(command: String): String {
-        val out = output ?: throw IllegalStateException("Sem canal de saída")
-        val ins = input ?: throw IllegalStateException("Sem canal de entrada")
-        out.write((command + "\r").toByteArray(Charsets.US_ASCII)); out.flush()
-        val result = StringBuilder(); val deadline = System.currentTimeMillis() + 3500
+    private fun sendCommand(command: String, timeoutMs: Long = 5000): String {
+        val out = output ?: throw IllegalStateException("Sem canal de saída Bluetooth")
+        val ins = input ?: throw IllegalStateException("Sem canal de entrada Bluetooth")
+        // Descarta somente bytes antigos que tenham sobrado da transação anterior.
+        try { while (ins.available() > 0) { if (ins.read() < 0) break } } catch (_: Exception) {}
+        out.write((command.trim() + "\r").toByteArray(Charsets.US_ASCII))
+        out.flush()
+        val result = StringBuilder()
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var promptReceived = false
         while (System.currentTimeMillis() < deadline) {
             if (ins.available() > 0) {
-                val b = ins.read(); if (b < 0) break
-                val ch = b.toChar(); if (ch == '>') break
-                result.append(ch)
-            } else Thread.sleep(30)
+                val b = ins.read()
+                if (b < 0) break
+                val ch = b.toChar()
+                if (ch == '>') { promptReceived = true; break }
+                if (ch.code in 9..13 || ch.code in 32..126) result.append(ch)
+            } else Thread.sleep(15)
         }
-        return result.toString().replace("\r", " ").replace("\n", " ").trim()
+        val response = result.toString().replace("\r", " ").replace("\n", " ").trim()
+        if (!promptReceived && response.isBlank()) throw java.io.IOException("Sem resposta do ELM327 ao comando $command (timeout).")
+        return response
     }
 
     private fun hexResponse(raw: String, marker: String): String? {
@@ -337,50 +348,154 @@ class MainActivity : Activity() {
 
     private fun startPolling() {
         if (!connected.get()) { setStatus("Conecte primeiro ao OBDII."); return }
-        if (!polling.compareAndSet(false, true)) return
+        if (!polling.compareAndSet(false, true)) { setStatus("Leituras já estão em execução."); return }
+        setStatus("Consultando parâmetros da ECU...")
         Thread {
+            var firstCycle = true
             while (polling.get() && connected.get()) {
                 try {
-                    val rpm = twoBytes(sendCommand("010C"), "410C")?.let { (it.first * 256 + it.second) / 4 }
-                    val temp = hexResponse(sendCommand("0105"), "4105")?.toInt(16)?.minus(40)
-                    val speed = hexResponse(sendCommand("010D"), "410D")?.toInt(16)
-                    val load = hexResponse(sendCommand("0104"), "4104")?.toInt(16)?.let { it * 100 / 255 }
-                    val air = hexResponse(sendCommand("010F"), "410F")?.toInt(16)?.minus(40)
+                    val rpmRaw = sendCommand("010C", 3500)
+                    val speedRaw = sendCommand("010D", 3500)
+                    val tempRaw = sendCommand("0105", 3500)
+                    val loadRaw = sendCommand("0104", 3500)
+                    val airRaw = sendCommand("010F", 3500)
+
+                    val rpm = twoBytes(rpmRaw, "410C")?.let { (it.first * 256 + it.second) / 4 }
+                    val speed = hexResponse(speedRaw, "410D")?.toIntOrNull(16)
+                    val temp = hexResponse(tempRaw, "4105")?.toIntOrNull(16)?.minus(40)
+                    val load = hexResponse(loadRaw, "4104")?.toIntOrNull(16)?.let { (it * 100) / 255 }
+                    val air = hexResponse(airRaw, "410F")?.toIntOrNull(16)?.minus(40)
+                    val anyValue = listOf(rpm, speed, temp, load, air).any { it != null }
+
                     handler.post {
                         readings.text = "RPM\n${rpm?.toString() ?: "--"}"
                         speedValue.text = "${speed?.toString() ?: "--"} km/h"
                         tempValue.text = "${temp?.toString() ?: "--"} °C"
                         loadValue.text = "${load?.toString() ?: "--"} %"
                         airValue.text = "${air?.toString() ?: "--"} °C"
+                        if (anyValue) status.text = "ECU respondendo • dados recebidos"
+                        else status.text = "ELM327 conectado, mas a ECU não retornou os PIDs solicitados."
+                        if (firstCycle) {
+                            log.text = buildString {
+                                append("DIAGNÓSTICO DA COMUNICAÇÃO\n")
+                                append("RPM: $rpmRaw\nVelocidade: $speedRaw\nTemperatura: $tempRaw\n")
+                                append("Carga: $loadRaw\nAdmissão: $airRaw\n")
+                                append(if (anyValue) "Pelo menos um parâmetro foi recebido." else "Nenhum PID válido. Verifique ignição, protocolo e compatibilidade do adaptador.")
+                            }
+                        }
                     }
-                    Thread.sleep(900)
+                    firstCycle = false
+                    Thread.sleep(700)
                 } catch (e: Exception) {
-                    polling.set(false); connected.set(false); setStatus("Comunicação interrompida: ${e.message}"); break
+                    polling.set(false)
+                    connected.set(false)
+                    setStatus("Falha na leitura: ${e.message ?: e.javaClass.simpleName}")
+                    appendLog("Leitura interrompida. Desconecte e conecte novamente.")
+                    closeSocket()
+                    break
                 }
             }
         }.start()
     }
 
-    private fun readCodes() {
+    private fun readCodes() = readDtcService("03", "43", "Códigos confirmados")
+
+    private fun readAllCodes() {
         if (!connected.get()) { setStatus("Conecte primeiro ao OBDII."); return }
         Thread {
             try {
-                val raw = sendCommand("03")
-                val compact = raw.uppercase().replace(Regex("[^0-9A-F]"), "")
-                val pos = compact.indexOf("43")
-                if (pos < 0) { appendLog("A ECU não retornou códigos armazenados. Resposta: $raw"); return@Thread }
-                val data = compact.substring(pos + 2); val codes = mutableListOf<String>(); var i = 0
-                while (i + 4 <= data.length) {
-                    val a = data.substring(i, i + 2).toIntOrNull(16) ?: break
-                    val b = data.substring(i + 2, i + 4).toIntOrNull(16) ?: break; i += 4
-                    if (a == 0 && b == 0) continue
-                    val first = when ((a shr 6) and 3) { 0 -> "P"; 1 -> "C"; 2 -> "B"; else -> "U" }
-                    codes.add(first + ((a shr 4) and 3) + (a and 15).toString(16).uppercase() + "%02X".format(b))
+                val confirmed = decodeDtcResponse(sendCommand("03"), "43")
+                val pending = decodeDtcResponse(sendCommand("07"), "47")
+                val permanent = decodeDtcResponse(sendCommand("0A"), "4A")
+                val report = buildString {
+                    append("DIAGNÓSTICO DE FALHAS\n\n")
+                    append("CONFIRMADOS (modo 03):\n").append(formatCodes(confirmed)).append("\n\n")
+                    append("PENDENTES (modo 07):\n").append(formatCodes(pending)).append("\n\n")
+                    append("PERMANENTES (modo 0A):\n").append(formatCodes(permanent))
                 }
-                val result = if (codes.isEmpty()) "Nenhum código DTC armazenado foi identificado." else "Códigos encontrados: ${codes.joinToString()}"
-                handler.post { log.text = result }
-            } catch (e: Exception) { appendLog("Erro ao ler DTC: ${e.message}") }
+                handler.post { log.text = report }
+                setStatus("Leitura de códigos concluída.")
+            } catch (e: Exception) {
+                setStatus("Erro ao consultar falhas: ${e.message}")
+                appendLog("DTC: ${e.message}")
+            }
         }.start()
+    }
+
+    private fun readDtcService(command: String, marker: String, label: String) {
+        if (!connected.get()) { setStatus("Conecte primeiro ao OBDII."); return }
+        Thread {
+            try {
+                val raw = sendCommand(command, 7000)
+                val codes = decodeDtcResponse(raw, marker)
+                handler.post { log.text = "$label\n${formatCodes(codes)}\n\nResposta bruta da ECU: $raw" }
+                setStatus("Consulta de falhas concluída.")
+            } catch (e: Exception) {
+                setStatus("Erro ao ler códigos: ${e.message}")
+                appendLog("Falha DTC: ${e.message}")
+            }
+        }.start()
+    }
+
+    private fun decodeDtcResponse(raw: String, marker: String): List<String> {
+        val compact = raw.uppercase().replace(Regex("[^0-9A-F]"), "")
+        val pos = compact.indexOf(marker)
+        if (pos < 0) return emptyList()
+        val data = compact.substring(pos + marker.length)
+        val codes = mutableListOf<String>()
+        var i = 0
+        while (i + 4 <= data.length) {
+            val a = data.substring(i, i + 2).toIntOrNull(16) ?: break
+            val b = data.substring(i + 2, i + 4).toIntOrNull(16) ?: break
+            i += 4
+            if (a == 0 && b == 0) continue
+            val family = when ((a shr 6) and 3) { 0 -> "P"; 1 -> "C"; 2 -> "B"; else -> "U" }
+            val second = ((a shr 4) and 3).toString()
+            val third = (a and 15).toString(16).uppercase()
+            codes.add(family + second + third + "%02X".format(b))
+        }
+        return codes.distinct()
+    }
+
+    private fun formatCodes(codes: List<String>): String =
+        if (codes.isEmpty()) "Nenhum código informado pela ECU (ou serviço não suportado)." else
+            codes.joinToString("\n") { "$it — ${describeDtc(it)}" }
+
+    private fun describeDtc(code: String): String = when (code) {
+        "P0101" -> "Faixa/desempenho do circuito de fluxo de ar (MAF)."
+        "P0113" -> "Sinal alto no sensor de temperatura do ar de admissão."
+        "P0118" -> "Sinal alto no circuito do sensor de temperatura do líquido de arrefecimento."
+        "P0128" -> "Temperatura do motor abaixo da regulagem termostática esperada."
+        "P0171" -> "Mistura pobre no banco 1; verificar entrada falsa de ar, combustível e sensores."
+        "P0300" -> "Falhas de combustão aleatórias/múltiplas; verificar ignição, combustível e compressão."
+        "P0301" -> "Falha de combustão detectada no cilindro 1."
+        "P0302" -> "Falha de combustão detectada no cilindro 2."
+        "P0303" -> "Falha de combustão detectada no cilindro 3."
+        "P0304" -> "Falha de combustão detectada no cilindro 4."
+        "P0420" -> "Eficiência do catalisador abaixo do limite; confirmar antes de substituir peças."
+        "P0441" -> "Fluxo de purga do sistema EVAP incorreto."
+        "P0500" -> "Falha no sinal do sensor de velocidade do veículo."
+        "P0562" -> "Tensão do sistema abaixo do esperado; verificar bateria e alternador."
+        else -> "Código identificado. Consultar definição específica VW e confirmar com testes antes de reparar."
+    }
+
+    private fun confirmClearCodes() {
+        if (!connected.get()) { setStatus("Conecte primeiro ao OBDII."); return }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Apagar códigos da ECU?")
+            .setMessage("O comando apaga códigos de falha e pode zerar dados de diagnóstico. Não corrige a causa do defeito. Salve o relatório antes de continuar.")
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Apagar códigos") { _, _ ->
+                Thread {
+                    try {
+                        val raw = sendCommand("04", 7000)
+                        handler.post { log.text = "Resposta ao comando de apagar falhas:\n$raw\n\nA confirmação depende da resposta da ECU." }
+                        setStatus(if (raw.contains("44")) "ECU confirmou o comando de apagar códigos." else "Comando enviado; ECU não confirmou claramente. Verifique novamente os códigos.")
+                    } catch (e: Exception) {
+                        setStatus("Não foi possível apagar códigos: ${e.message}")
+                    }
+                }.start()
+            }.show()
     }
 
     private fun disconnect() {
