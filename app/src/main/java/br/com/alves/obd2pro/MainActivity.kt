@@ -38,6 +38,8 @@ class MainActivity : Activity() {
     private val toolOutputs = mutableMapOf<String, TextView>()
     private var currentToolPage: LinearLayout? = null
     @Volatile private var samplesRead = 0
+    @Volatile private var accelerationArmed = false
+    @Volatile private var accelerationStartMs = 0L
     private lateinit var status: TextView
     private lateinit var readings: TextView
     private lateinit var log: TextView
@@ -314,10 +316,23 @@ class MainActivity : Activity() {
             addView(actionButton("VER REGISTRO") { output("Gravação", recordedLines.joinToString("\n").ifBlank { "Nenhuma amostra registrada." }) })
             output("Gravação", "Nenhuma gravação nesta sessão.")
         }
-        createToolPage("Aceleração", "TESTE DE ACELERAÇÃO", "Ferramenta de acompanhamento da velocidade informada pela ECU.") {
-            addView(text("Use somente em pista fechada e segura, com um passageiro operando o aplicativo. Nunca manuseie o celular enquanto dirige.", 12f, Color.rgb(255, 190, 82), true))
-            addView(actionButton("ACOMPANHAR VELOCIDADE", true) { startPolling(); setStatus("Acompanhamento de velocidade ativado. Consulte o Painel.") })
-            addView(text("O tempo de aceleração depende da leitura contínua e confiável do PID de velocidade. Esta versão não declara um resultado cronometrado sem amostras válidas.", 12f, muted))
+        createToolPage("Aceleração", "TESTE DE ACELERAÇÃO", "Cronometragem por velocidade OBD2, se a ECU fornecer amostras suficientes.") {
+            addView(text("Use somente em pista fechada e segura, com passageiro operando o aplicativo. Nunca manuseie o celular enquanto dirige.", 12f, Color.rgb(255, 190, 82), true))
+            addView(actionButton("ARMAR TESTE DE 0 A 100 KM/H", true) {
+                accelerationStartMs = 0L
+                accelerationArmed = true
+                output("Aceleração", "Teste armado. Inicie a movimentação somente em local fechado e seguro; a contagem começa na primeira leitura acima de 0 km/h.")
+                if (!polling.get()) startPolling()
+                setStatus("Teste de aceleração armado.")
+            })
+            addView(actionButton("CANCELAR TESTE") {
+                accelerationArmed = false
+                accelerationStartMs = 0L
+                output("Aceleração", "Teste cancelado.")
+                setStatus("Teste de aceleração cancelado.")
+            })
+            output("Aceleração", "Aguardando teste.")
+            addView(text("A precisão depende da frequência e latência do ELM327 e da ECU. Resultado indicativo, não homologado.", 12f, muted))
         }
         createToolPage("Emissões", "TESTES DE EMISSÕES", "Consulta prontidão dos monitores e informações relacionadas ao controle de emissões.") {
             addView(actionButton("EXECUTAR VERIFICAÇÃO OBD2", true) { readMonitors() })
@@ -700,6 +715,17 @@ class MainActivity : Activity() {
 
                     val rpm = twoBytes(rpmRaw, "410C")?.let { (it.first * 256 + it.second) / 4 }
                     val speed = hexResponse(speedRaw, "410D")?.toIntOrNull(16)
+                    if (accelerationArmed && speed != null) {
+                        if (accelerationStartMs == 0L && speed > 0) {
+                            accelerationStartMs = System.currentTimeMillis()
+                            handler.post { toolOutputs["Aceleração"]?.text = "Cronômetro iniciado. Velocidade atual: $speed km/h" }
+                        } else if (accelerationStartMs > 0L && speed >= 100) {
+                            val elapsed = (System.currentTimeMillis() - accelerationStartMs) / 1000.0
+                            accelerationArmed = false
+                            accelerationStartMs = 0L
+                            handler.post { toolOutputs["Aceleração"]?.text = "0–100 km/h: %.2f segundos\nResultado indicativo baseado na leitura OBD2.".format(elapsed) }
+                        }
+                    }
                     val temp = hexResponse(tempRaw, "4105")?.toIntOrNull(16)?.minus(40)
                     val load = hexResponse(loadRaw, "4104")?.toIntOrNull(16)?.let { (it * 100) / 255 }
                     val air = hexResponse(airRaw, "410F")?.toIntOrNull(16)?.minus(40)
