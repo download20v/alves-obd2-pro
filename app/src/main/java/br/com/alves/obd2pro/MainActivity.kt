@@ -97,6 +97,23 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(bg)
             setPadding(16, 20, 16, 10)
+            // Android 15/target 35: mantém a navegação do app acima dos botões do sistema.
+            setOnApplyWindowInsetsListener { view, insets ->
+                val topInset: Int
+                val bottomInset: Int
+                if (Build.VERSION.SDK_INT >= 30) {
+                    val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars())
+                    topInset = bars.top
+                    bottomInset = bars.bottom
+                } else {
+                    @Suppress("DEPRECATION")
+                    val legacy = insets.systemWindowInsetTop to insets.systemWindowInsetBottom
+                    topInset = legacy.first
+                    bottomInset = legacy.second
+                }
+                view.setPadding(16, 20 + topInset, 16, 10 + bottomInset)
+                insets
+            }
         }
         val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val brandCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -133,7 +150,9 @@ class MainActivity : Activity() {
         val nav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(0, 10, 0, 0)
+            setPadding(0, 6, 0, 4)
+            minimumHeight = (64 * resources.displayMetrics.density).toInt()
+            background = shape(Color.rgb(4, 8, 10), 16f, Color.rgb(35, 53, 60))
         }
         listOf("Painel", "Scanner", "Falhas", "Relatório").forEach { item ->
             val b = Button(this).apply {
@@ -146,6 +165,7 @@ class MainActivity : Activity() {
         }
         root.addView(nav)
         setContentView(root)
+        root.requestApplyInsets()
     }
 
     private fun page(name: String): LinearLayout {
@@ -244,6 +264,7 @@ class MainActivity : Activity() {
         p.addView(text("Leia os códigos armazenados na central do motor.", 12f, muted).apply { setPadding(0, 5, 0, 14) })
         p.addView(actionButton("LER CÓDIGOS DE FALHA", true) { readCodes() })
         p.addView(actionButton("LER FALHAS PENDENTES E PERMANENTES") { readAllCodes() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 8 })
+        p.addView(actionButton("ANALISAR E ORIENTAR A CORREÇÃO", true) { analyzeAndGuideFaults() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 8 })
         p.addView(actionButton("APAGAR CÓDIGOS DA ECU") { confirmClearCodes() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 8 })
         val c = vertical()
         c.addView(text("RESULTADO DA LEITURA", 11f, accent, true))
@@ -764,6 +785,60 @@ class MainActivity : Activity() {
                 }
             }
         }.start()
+    }
+
+    // Faz uma leitura real da ECU e transforma os DTCs em um roteiro de verificação.
+    // O aplicativo orienta o reparo; não altera componentes físicos nem apaga falhas automaticamente.
+    private fun analyzeAndGuideFaults() {
+        if (!connected.get()) { setStatus("Conecte primeiro ao OBDII."); return }
+        setStatus("Lendo falhas e preparando orientação de diagnóstico...")
+        Thread {
+            try {
+                val confirmed = decodeDtcResponse(sendCommand("03", 7000), "43")
+                val pending = decodeDtcResponse(sendCommand("07", 7000), "47")
+                val permanent = decodeDtcResponse(sendCommand("0A", 7000), "4A")
+                val all = (confirmed + pending + permanent).distinct()
+                val report = buildString {
+                    append("ANÁLISE GUIADA DE FALHAS — ALVES OBD2 PRO\\n")
+                    append("Volkswagen Polo 2018 • 1.6 MSI\\n")
+                    append("Códigos confirmados: ${confirmed.size} | Pendentes: ${pending.size} | Permanentes: ${permanent.size}\\n\\n")
+                    if (all.isEmpty()) {
+                        append("A ECU não informou códigos nos serviços consultados. Isso não garante ausência de defeitos.\\n")
+                        append("Próximo passo: confira se a luz de injeção está acesa, faça leitura de dados ao vivo e verifique se o módulo suporta os serviços OBD2.")
+                    } else {
+                        all.forEach { code ->
+                            append("$code — ${describeDtc(code)}\\n")
+                            append("${repairGuidance(code)}\\n\\n")
+                        }
+                        append("APÓS O REPARO\\n")
+                        append("1. Corrija a causa encontrada, não apenas o código.\\n")
+                        append("2. Faça nova leitura dos códigos e dos dados ao vivo.\\n")
+                        append("3. Apague os códigos somente depois do reparo e com o veículo parado.\\n")
+                        append("4. Rode um ciclo de condução seguro e confira se a falha retorna.")
+                    }
+                    append("\\n\\nIMPORTANTE: orientação inicial baseada em DTC genérico. Confirme com testes elétricos/mecânicos e documentação VW antes de trocar peças.")
+                }
+                handler.post { log.text = report }
+                setStatus(if (all.isEmpty()) "Análise concluída: nenhum DTC retornado." else "Análise concluída: ${all.size} código(s) para verificar.")
+            } catch (e: Exception) {
+                setStatus("Não foi possível analisar as falhas: ${e.message}")
+                appendLog("Análise guiada: ${e.message}")
+            }
+        }.start()
+    }
+
+    private fun repairGuidance(code: String): String = when (code) {
+        "P0101" -> "VERIFICAR: filtro de ar, dutos entre filtro e corpo de borboleta, vazamentos de admissão, conector/chicote e leitura do sensor MAF (se equipado). Limpe ou substitua somente após inspeção e teste."
+        "P0113" -> "VERIFICAR: conector e chicote do sensor IAT, circuito aberto/curto e plausibilidade da temperatura com motor frio. Não troque o sensor sem medir alimentação e continuidade."
+        "P0118" -> "VERIFICAR: nível do líquido com motor frio, conector/chicote do sensor ECT e tensão/sinal do circuito. Nunca abra o reservatório quente."
+        "P0128" -> "VERIFICAR: temperatura real no aquecimento, válvula termostática, nível do líquido e sensor ECT. Não substitua a válvula apenas pelo código."
+        "P0171" -> "VERIFICAR: entrada falsa de ar, mangueiras/vácuo, PCV, pressão e alimentação de combustível, vazamento no escape antes da sonda e correções de combustível (STFT/LTFT)."
+        "P0300", "P0301", "P0302", "P0303", "P0304" -> "VERIFICAR: velas, bobinas, conectores, injetores, pressão de combustível e compressão. Se o motor estiver tremendo ou a luz de injeção piscar, evite rodar para não danificar o catalisador."
+        "P0420" -> "VERIFICAR: vazamentos no escapamento, falhas de combustão, sensores de oxigênio antes/depois do catalisador e eficiência do catalisador. Não condene o catalisador sem testes."
+        "P0441" -> "VERIFICAR: mangueiras do EVAP, válvula de purga, conexões e teste de estanqueidade. Não pressurize o sistema com ar comprimido."
+        "P0500" -> "VERIFICAR: sensores de velocidade/ABS, chicotes, conectores, fusíveis e dados de velocidade nas quatro rodas com scanner compatível."
+        "P0562" -> "VERIFICAR: tensão da bateria em repouso e com motor ligado, terminais, aterramentos, correia e sistema de carga do alternador."
+        else -> "VERIFICAR: consulte a definição específica do código para VW, registre freeze frame, confira alimentação/aterramento e chicote do circuito indicado e teste o componente antes de substituir."
     }
 
     private fun readCodes() = readDtcService("03", "43", "Códigos confirmados")
