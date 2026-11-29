@@ -647,6 +647,7 @@ class MainActivity : Activity() {
                 closeSocket()
                 setStatus("Falha na conexão: ${e.message ?: e.javaClass.simpleName}")
                 appendLog("Verifique ignição ligada, adaptador alimentado, pareamento e Bluetooth clássico SPP.")
+                if (!manualDisconnect) handler.postDelayed(reconnectTask, 8000)
             } finally {
                 connecting.set(false)
             }
