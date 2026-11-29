@@ -30,6 +30,7 @@ class MainActivity : Activity() {
     private var input: InputStream? = null
     private var output: OutputStream? = null
     private val connected = AtomicBoolean(false)
+    private val connecting = AtomicBoolean(false)
     private val polling = AtomicBoolean(false)
     private lateinit var status: TextView
     private lateinit var readings: TextView
@@ -180,7 +181,8 @@ class MainActivity : Activity() {
         info.addView(text("RESUMO DO DIAGNÓSTICO", 11f, accent, true))
         info.addView(text("• Conexão: Bluetooth ELM327\n• Veículo: Polo 1.6 MSI\n• Protocolo: identificação automática\n• Leituras: dependem da resposta da ECU", 12f, white))
         p.addView(info.apply { setPadding(18, 16, 18, 16) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 10 })
-        p.addView(actionButton("INICIAR LEITURAS", true) { startPolling() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 12 })
+        p.addView(actionButton("CONECTAR AO ELM327", true) { connectToObd() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 12 })
+        p.addView(actionButton("INICIAR LEITURAS") { startPolling() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 8 })
     }
 
     private fun createScannerPage() {
@@ -246,31 +248,66 @@ class MainActivity : Activity() {
         checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
 
     private fun connectToObd() {
+        if (connected.get()) { setStatus("ELM327 já está conectado."); return }
         if (!hasPermission()) { requestBtPermissions(); return }
         if (!adapter.isEnabled) { setStatus("Ative o Bluetooth do celular."); return }
+        if (!connecting.compareAndSet(false, true)) return
+        setStatus("Procurando o adaptador OBDII pareado...")
         Thread {
             try {
                 val paired = adapter.bondedDevices
-                val device = paired.firstOrNull { (it.name ?: "").uppercase().contains("OBD") || (it.name ?: "").uppercase().contains("ELM") }
-                    ?: paired.firstOrNull()
-                if (device == null) { setStatus("Nenhum dispositivo pareado. Pareie OBDII nas configurações Bluetooth."); return@Thread }
-                handler.post { deviceInfo.text = "Adaptador encontrado: ${device.name ?: "Bluetooth"} • ${device.address}" }
+                val device = paired.firstOrNull {
+                    val name = (it.name ?: "").uppercase()
+                    name == "OBDII" || name.contains("OBD") || name.contains("ELM")
+                }
+                if (device == null) {
+                    setStatus("Adaptador OBDII não encontrado entre os dispositivos pareados. Confira o nome OBDII nas configurações Bluetooth.")
+                    return@Thread
+                }
+                handler.post { deviceInfo.text = "Adaptador selecionado: ${device.name ?: "OBDII"} • ${device.address}" }
                 adapter.cancelDiscovery()
-                val s = device.createRfcommSocketToServiceRecord(sppUuid)
-                s.connect()
-                socket = s; input = s.inputStream; output = s.outputStream; connected.set(true)
-                setStatus("Conectado ao ${device.name ?: "ELM327"}")
-                appendLog("Conexão serial estabelecida. Inicializando ELM327...")
-                listOf("ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATSP0", "0100").forEach { appendLog("$it → ${sendCommand(it)}") }
-                appendLog("Inicialização concluída.")
+                var connectedSocket: BluetoothSocket? = null
+                var firstError: Exception? = null
+                try {
+                    val secure = device.createRfcommSocketToServiceRecord(sppUuid)
+                    secure.connect()
+                    connectedSocket = secure
+                } catch (e: Exception) {
+                    firstError = e
+                    try {
+                        connectedSocket?.close()
+                        val insecure = device.createInsecureRfcommSocketToServiceRecord(sppUuid)
+                        insecure.connect()
+                        connectedSocket = insecure
+                    } catch (fallback: Exception) {
+                        throw IllegalStateException("Conexão SPP segura e alternativa falharam. ${fallback.message ?: firstError?.message}", fallback)
+                    }
+                }
+                val s = connectedSocket ?: throw IllegalStateException("Não foi possível abrir o canal Bluetooth SPP.")
+                socket = s
+                input = s.inputStream
+                output = s.outputStream
+                connected.set(true)
+                appendLog("Bluetooth SPP conectado. Inicializando interface ELM327...")
+                listOf("ATZ", "ATE0", "ATL0", "ATS0", "ATH0", "ATSP0").forEach {
+                    appendLog("$it → ${sendCommand(it)}")
+                }
+                val supported = sendCommand("0100")
+                appendLog("Teste de comunicação 0100 → $supported")
+                setStatus("Conectado ao ${device.name ?: "ELM327"} • aguardando leituras")
+                handler.post { deviceInfo.text = "ELM327 conectado: ${device.name ?: "OBDII"} • comunicação serial ativa" }
             } catch (e: Exception) {
-                connected.set(false); setStatus("Falha na conexão: ${e.message ?: e.javaClass.simpleName}")
-                appendLog("Confira ignição ligada, pareamento e compatibilidade Bluetooth clássico SPP.")
+                connected.set(false)
                 closeSocket()
+                setStatus("Falha na conexão: ${e.message ?: e.javaClass.simpleName}")
+                appendLog("Verifique ignição ligada, adaptador alimentado, pareamento e Bluetooth clássico SPP.")
+            } finally {
+                connecting.set(false)
             }
         }.start()
     }
 
+    @Synchronized
     private fun sendCommand(command: String): String {
         val out = output ?: throw IllegalStateException("Sem canal de saída")
         val ins = input ?: throw IllegalStateException("Sem canal de entrada")
